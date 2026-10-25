@@ -38,6 +38,25 @@ export const publicIdFromUrl = (url) => {
   return match ? match[1] : null;
 };
 
+//Pantry photos ("What can I make?") live in their own subfolder so they can
+//never be mistaken for recipe photos: a recipe's imageUrl must match the
+//recipe pattern above, and these must match this one. They are destroyed
+//right after analysis; the orphan sweep is the safety net if that fails.
+export const pantryFolder = cloudinaryConfig ? `${cloudinaryConfig.folder}/pantry` : null;
+const ownPantryUrl = cloudinaryConfig
+  ? new RegExp(
+      `^https://res\\.cloudinary\\.com/${escapeRegExp(cloudinaryConfig.cloudName)}` +
+      `/image/upload/(?:v\\d+/)?(${escapeRegExp(pantryFolder)}/[A-Za-z0-9_-]+)` +
+      `\\.(?:${cloudinaryConfig.allowedFormats.concat('jpeg').join('|')})$`
+    )
+  : null;
+
+export const pantryPublicIdFromUrl = (url) => {
+  if(!ownPantryUrl || typeof url !== 'string') return null;
+  const match = ownPantryUrl.exec(url);
+  return match ? match[1] : null;
+};
+
 //Admin API calls authenticate with key:secret over Basic auth.
 const adminAuth = () =>
   'Basic ' + Buffer.from(`${cloudinaryConfig.apiKey}:${cloudinaryConfig.apiSecret}`).toString('base64');
@@ -102,13 +121,14 @@ export const cloudinary = {
     return deleted;
   },
 
-  //Deletes the asset behind one of our URLs. Best effort by design: the
-  //recipe change that triggered it has already been committed, and a
-  //leftover photo costs a little storage while a failed mutation would cost
-  //the user their edit. Returns Cloudinary's result ('ok', 'not found'),
-  //'skipped' for a URL that is not ours, or 'failed' after logging.
+  //Deletes the asset behind one of our URLs (recipe or pantry). Best effort
+  //by design: the recipe change that triggered it has already been
+  //committed, and a leftover photo costs a little storage while a failed
+  //mutation would cost the user their edit. Returns Cloudinary's result
+  //('ok', 'not found'), 'skipped' for a URL that is not ours, or 'failed'
+  //after logging.
   async destroyImage(url) {
-    const publicId = publicIdFromUrl(url);
+    const publicId = publicIdFromUrl(url) ?? pantryPublicIdFromUrl(url);
     if(!publicId) return 'skipped';
     const params = {
       public_id: publicId,

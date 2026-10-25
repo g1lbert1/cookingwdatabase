@@ -2,8 +2,16 @@ import { randomBytes } from 'node:crypto';
 import { GraphQLError } from 'graphql';
 import { ObjectId } from 'mongodb';
 import helpers, { DEFAULT_LAYOUT, DEFAULT_ACCENT } from './helpers.js';
-import { signParams, cloudinary } from './cloudinary.js';
-import { authConfig, cloudinaryConfig } from './config/settings.js';
+import { signParams, cloudinary, pantryFolder, pantryPublicIdFromUrl } from './cloudinary.js';
+import { authConfig, cloudinaryConfig, anthropicConfig } from './config/settings.js';
+import {
+  isPantryEnabled,
+  analyzePhotos,
+  matchRecipes,
+  cleanIngredientList,
+  buildCatalog,
+  groupMatches
+} from './pantry.js';
 import {
   validateUsername,
   usernameFromNickname,
@@ -478,30 +486,44 @@ const retryOnSlugCollision = async (recipe, write) => {
   throw duplicateTitleError(recipe.title);
 };
 
-//Per-user cap on upload signatures, a sliding one-hour window kept in memory.
-//Each signature is good for one stored asset, so this is also the per-user
-//storage growth cap. Process-local: with several API instances each would
-//allow the full quota, which is the point at which this belongs in Redis.
-const signatureWindowMs = 60 * 60 * 1000;
-const signatureIssued = new Map();
-const takeSignatureSlot = (userId) => {
+//Per-user caps on paid or storage-growing actions: a sliding one-hour
+//window per bucket, kept in memory. Process-local: with several API
+//instances each would allow the full quota, which is the point at which
+//this belongs in Redis.
+const slotWindowMs = 60 * 60 * 1000;
+const takeSlot = (bucket, userId, limit, message) => {
   const now = Date.now();
-  const recent = (signatureIssued.get(userId) ?? []).filter((t) => now - t < signatureWindowMs);
-  if(recent.length >= cloudinaryConfig.signaturesPerHour){
-    throw new GraphQLError(
-      `You have uploaded a lot of photos recently. Try again in a little while.`,
-      { extensions: { code: 'RATE_LIMITED' } }
-    );
+  const recent = (bucket.get(userId) ?? []).filter((t) => now - t < slotWindowMs);
+  if(recent.length >= limit){
+    throw new GraphQLError(message, { extensions: { code: 'RATE_LIMITED' } });
   }
   recent.push(now);
-  signatureIssued.set(userId, recent);
-  //Keep the map from growing with every user who ever uploaded.
-  if(signatureIssued.size > 10000){
-    for(const [id, times] of signatureIssued){
-      if(times.every((t) => now - t >= signatureWindowMs)) signatureIssued.delete(id);
+  bucket.set(userId, recent);
+  //Keep the map from growing with every user who ever acted.
+  if(bucket.size > 10000){
+    for(const [id, times] of bucket){
+      if(times.every((t) => now - t >= slotWindowMs)) bucket.delete(id);
     }
   }
 };
+
+//Upload signatures: each is good for one stored asset, so this is also the
+//per-user storage growth cap.
+const signatureIssued = new Map();
+const takeSignatureSlot = (userId) =>
+  takeSlot(signatureIssued, userId, cloudinaryConfig.signaturesPerHour,
+    'You have uploaded a lot of photos recently. Try again in a little while.');
+
+//Pantry analyses: each is a paid model call.
+const analysesRun = new Map();
+const takeAnalysisSlot = (userId) =>
+  takeSlot(analysesRun, userId, anthropicConfig.analysesPerHour,
+    "You've checked your kitchen a lot this hour. Try again in a little while.");
+
+const pantryDisabled = () =>
+  new GraphQLError('Recipe suggestions are not set up on this server.', {
+    extensions: { code: 'FEATURE_DISABLED' }
+  });
 
 export const resolvers = {
   //Query Resolver
@@ -631,7 +653,7 @@ export const resolvers = {
     //leaves the server, and every constraint below is inside the signature,
     //so Cloudinary itself enforces it: a client cannot widen the formats,
     //skip the transformation, or point the upload at another asset id.
-    createImageUploadSignature: async (_, __, context) => {
+    createImageUploadSignature: async (_, { purpose = 'RECIPE' }, context) => {
       const user = await requireAccount(context);
 
       if(!cloudinaryConfig){
@@ -639,12 +661,14 @@ export const resolvers = {
           extensions: { code: 'UPLOADS_DISABLED' }
         });
       }
+      if(purpose === 'PANTRY' && !isPantryEnabled()) throw pantryDisabled();
       takeSignatureSlot(user._id.toString());
 
       const timestamp = Math.floor(Date.now() / 1000);
       const params = {
         timestamp,
-        folder: cloudinaryConfig.folder,
+        //Pantry photos get their own subfolder; see cloudinary.js.
+        folder: purpose === 'PANTRY' ? pantryFolder : cloudinaryConfig.folder,
         //A fixed, random asset id. Cloudinary signatures stay valid for about
         //an hour and can be replayed; with the id pinned, a replay can only
         //overwrite this one asset instead of minting unlimited new ones.
@@ -661,6 +685,64 @@ export const resolvers = {
         cloudName: cloudinaryConfig.cloudName,
         apiKey: cloudinaryConfig.apiKey,
         fields
+      };
+    },
+
+    //"What can I make?", step one. Only our own pantry delivery URLs are
+    //accepted, so the model is never pointed at an arbitrary host. The
+    //photos are destroyed after the call whether or not it succeeded; the
+    //orphan sweep catches anything a failed destroy leaves behind.
+    analyzePantryPhotos: async (_, { photoUrls }, context) => {
+      const user = await requireAccount(context);
+      if(!isPantryEnabled()) throw pantryDisabled();
+
+      const urls = [...new Set((Array.isArray(photoUrls) ? photoUrls : []).filter((u) => typeof u === 'string'))];
+      if(urls.length === 0){
+        throw new GraphQLError('Add at least one photo.', { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+      if(urls.length > anthropicConfig.maxPhotos){
+        throw new GraphQLError(`Up to ${anthropicConfig.maxPhotos} photos per check.`, { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+      for(const url of urls){
+        if(!pantryPublicIdFromUrl(url)){
+          throw new GraphQLError('Photos must be uploaded through this page.', { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+      }
+      takeAnalysisSlot(user._id.toString());
+
+      try {
+        return await analyzePhotos(urls);
+      } finally {
+        //Kitchens are private. Best effort, never fails the request.
+        Promise.all(urls.map((url) => cloudinary.destroyImage(url))).catch(() => {});
+      }
+    },
+
+    //Step two. The list has been through the cook's hands, so it is cleaned
+    //here again before it goes anywhere near a prompt or a response.
+    matchPantry: async (_, { ingredients }, context) => {
+      const user = await requireAccount(context);
+      if(!isPantryEnabled()) throw pantryDisabled();
+
+      const have = cleanIngredientList(ingredients);
+      if(have.length === 0){
+        throw new GraphQLError('Add at least one ingredient.', { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+      takeAnalysisSlot(user._id.toString());
+
+      const recipeList = await recipeCollection();
+      const docs = await recipeList.find({}).toArray();
+      const matches = await matchRecipes(have, buildCatalog(docs));
+      const groups = groupMatches(matches, docs);
+
+      //Present every matched recipe once (authors joined, viewer flags set).
+      const chosen = [...groups.exact, ...groups.missingOne.map((r) => r.doc), ...groups.missingTwo.map((r) => r.doc)];
+      const presented = new Map((await present(chosen, user)).map((r) => [r._id, r]));
+      const lookup = (doc) => presented.get(doc._id.toString());
+      return {
+        exact: groups.exact.map(lookup).filter(Boolean),
+        missingOne: groups.missingOne.map((r) => ({ recipe: lookup(r.doc), missing: r.missing })).filter((r) => r.recipe),
+        missingTwo: groups.missingTwo.map((r) => ({ recipe: lookup(r.doc), missing: r.missing })).filter((r) => r.recipe)
       };
     },
 

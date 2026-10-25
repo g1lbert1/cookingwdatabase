@@ -167,6 +167,49 @@ export const typeDefs = `#graphql
     value: String!
   }
 
+  # What an upload is for. RECIPE photos are kept as long as the recipe;
+  # PANTRY photos ("What can I make?") go to their own folder and are
+  # deleted as soon as they have been read.
+  enum UploadPurpose {
+    RECIPE
+    PANTRY
+  }
+
+  enum Confidence {
+    HIGH
+    MEDIUM
+    LOW
+  }
+
+  # What the model saw in the cook's photos. The page lets the cook edit
+  # this list before anything is matched.
+  type DetectedIngredient {
+    name: String!
+    confidence: Confidence!
+    # Rough amount when visible ("2", "half a bag"), else null.
+    quantity: String
+  }
+
+  type PantryAnalysis {
+    ingredients: [DetectedIngredient!]!
+    # Remarks for the cook: a blurry photo, a jar that could not be read.
+    notes: [String!]!
+  }
+
+  type RecipeMatch {
+    recipe: Recipe!
+    # The recipe's own ingredient names the cook does not have.
+    missing: [String!]!
+  }
+
+  type PantryMatches {
+    # Everything on hand (staples like salt, pepper, oil, water and sugar
+    # are assumed). Best liked first.
+    exact: [Recipe!]!
+    missingOne: [RecipeMatch!]!
+    missingTwo: [RecipeMatch!]!
+  }
+
   # createRecipe and createImageUploadSignature need a signed-in user.
   # updateRecipe and deleteRecipe need the recipe's author or an admin.
   # The like and favorite mutations need a signed-in user, are idempotent
@@ -174,7 +217,16 @@ export const typeDefs = `#graphql
   # viewer flags so the client cache updates in place.
   type Mutation {
     createRecipe(input: RecipeInput!): Recipe!
-    createImageUploadSignature: ImageUploadSignature!
+    createImageUploadSignature(purpose: UploadPurpose = RECIPE): ImageUploadSignature!
+    # "What can I make?", step one: up to three PANTRY photos uploaded through
+    # this site -> the ingredients visible in them. The photos are deleted
+    # from Cloudinary once read. Signed-in users; rate limited per user
+    # because every call costs money. FEATURE_DISABLED when the server has
+    # no model key; REFUSED when the model declines the photos.
+    analyzePantryPhotos(photoUrls: [String!]!): PantryAnalysis!
+    # Step two: the (possibly edited) ingredient list -> which recipes the
+    # cook can make, and which are one or two ingredients short.
+    matchPantry(ingredients: [String!]!): PantryMatches!
     updateRecipe(_id: String!, input: RecipeInput!): Recipe!
     deleteRecipe(_id: String!): Boolean!
     likeRecipe(_id: String!): Recipe!

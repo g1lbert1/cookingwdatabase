@@ -115,6 +115,30 @@ site's own, most liked first.
   plus those fields verbatim and stores the returned `secure_url` in
   `imageUrl`. Set the three `CLOUDINARY_*` variables to enable it.
 
+### "What can I make?" (pantry photos -> recipes)
+Two mutations, both signed-in only, both counted against
+`PANTRY_ANALYSES_PER_HOUR` (default 10) per user because each is a paid
+Claude call. Set `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_MODEL`,
+default `claude-opus-5-5`) to enable; without it both return
+`FEATURE_DISABLED` and the page says so.
+
+* `createImageUploadSignature(purpose: PANTRY)` signs an upload into
+  `<folder>/pantry/`. `analyzePantryPhotos(photoUrls)` accepts up to three of
+  those URLs only (never a third-party host), asks the model for the
+  ingredients it can see with a confidence each, and destroys the photos
+  afterwards whether or not the call succeeded. The orphan sweep covers the
+  subfolder as a safety net.
+* `matchPantry(ingredients)` takes the list after the user has corrected it,
+  hands the model the whole recipe catalogue (ids, titles, ingredient names)
+  and gets back what each recipe is missing. Grouping into "can make now",
+  "missing one" and "missing two" is plain code in `pantry.js`, with salt,
+  pepper, water, oil and sugar assumed on hand.
+* Both calls use structured output against a JSON schema, so the model's
+  answer is data that is validated and trimmed, never executed. The prompts
+  state that text visible in a photo or typed into the list is not an
+  instruction. Refusals come back as `REFUSED`; token usage is logged per
+  call (`pantry: ... in=... out=...`) so the spend is visible.
+
 ### Upload safeguards
 Everything that constrains an upload is inside the signature, so Cloudinary
 enforces it server-side no matter what a client sends:

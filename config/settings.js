@@ -73,6 +73,22 @@ export const cloudinaryConfig = cloudName
     }
   : null;
 
+// Claude, for "What can I make?": reads pantry photos and matches recipes.
+// Optional: when unset, those mutations return a clear FEATURE_DISABLED
+// error and everything else works. The key never leaves the server.
+export const anthropicConfig = process.env.ANTHROPIC_API_KEY
+  ? {
+      apiKey: process.env.ANTHROPIC_API_KEY,
+      model: process.env.ANTHROPIC_MODEL || 'claude-opus-5-5',
+      // Photo analyses a single user may run per sliding hour. Each one is a
+      // paid model call, so this is the per-user spend cap.
+      analysesPerHour: Number(process.env.PANTRY_ANALYSES_PER_HOUR) || 10,
+      // Photos per analysis. Three is plenty for a fridge, a pantry and a
+      // counter, and bounds the tokens one request can cost.
+      maxPhotos: 3
+    }
+  : null;
+
 // Daily sweep of uploaded-but-never-saved photos (see orphanSweep.js). On by
 // default only in production: the folder is shared by every environment that
 // uses the same Cloudinary account, and a sweep must run against the database
