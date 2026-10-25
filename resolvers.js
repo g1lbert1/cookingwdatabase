@@ -561,6 +561,8 @@ export const resolvers = {
     //Live validation for the rename form. Signed-in only, so the check is
     //not a free enumeration endpoint for visitors. Rule failures come back
     //as {available: false, message}; only unexpected errors are thrown.
+    pantryEnabled: () => isPantryEnabled(),
+
     checkUsername: async (_, { username }, context) => {
       const user = await requireAccount(context);
       let next;

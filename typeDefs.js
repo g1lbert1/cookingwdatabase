@@ -41,6 +41,9 @@ export const typeDefs = `#graphql
     # Live feedback for the rename form: is this name valid and free? Signed-in
     # users only. The same rules run again inside updateUsername.
     checkUsername(username: String!): UsernameCheck!
+    # Whether this server has a model key for "What can I make?", so the page
+    # can say so before anyone picks a photo. Reveals nothing else.
+    pantryEnabled: Boolean!
   }
 
   type Recipe {
