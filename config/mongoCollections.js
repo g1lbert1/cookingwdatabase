@@ -20,3 +20,5 @@ export const likes = getCollectionFn('likes');
 export const favorites = getCollectionFn('favorites');
 // { recipeId, authorId, body, createdAt }. recipes.commentCount mirrors the count.
 export const comments = getCollectionFn('comments');
+// Site-wide singletons keyed by a string _id. { _id: 'dailyMessage', text, updatedAt, updatedBy }.
+export const site = getCollectionFn('site');

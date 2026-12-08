@@ -78,6 +78,12 @@ site's own, most liked first.
   Each Comment carries `canDelete` for the caller. Deleting a recipe removes
   its comments.
 
+### Daily message (branch `daily-message`)
+* `dailyMessage` (query, public) returns `{ text, updatedAt }` or null.
+* `setDailyMessage(text)` (mutation, admins only) trims the text, allows up
+  to 500 characters, and removes the message when the text is empty.
+* Stored as one document, `_id: 'dailyMessage'`, in the `site` collection.
+
 ### Notes
 * Any user created before this fix was stored without `email`/`username` (the
   mongo driver drops `undefined` keys), which made `me` fail forever for them.

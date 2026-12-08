@@ -16,7 +16,8 @@ import {
   users as userCollection,
   likes as likeCollection,
   favorites as favoriteCollection,
-  comments as commentCollection
+  comments as commentCollection,
+  site as siteCollection
 } from './config/mongoCollections.js';
 
 //Pulls profile fields out of the access token.
@@ -167,6 +168,11 @@ const findViewer = async (context) => {
 };
 
 const isAdmin = (user) => user?.role === "admin";
+
+//The daily message lives in one document of the site collection.
+const DAILY_MESSAGE_ID = 'dailyMessage';
+const serializeDailyMessage = (doc) =>
+  doc ? { text: doc.text, updatedAt: doc.updatedAt } : null;
 
 //Authors manage their own recipes; admins manage everything. Recipes from
 //before sharing existed have no authorId and are admin-only.
@@ -539,6 +545,12 @@ export const resolvers = {
     //Live validation for the rename form. Signed-in only, so the check is
     //not a free enumeration endpoint for visitors. Rule failures come back
     //as {available: false, message}; only unexpected errors are thrown.
+    //Public: anyone can read the daily message.
+    dailyMessage: async () => {
+      const site = await siteCollection();
+      return serializeDailyMessage(await site.findOne({ _id: DAILY_MESSAGE_ID }));
+    },
+
     checkUsername: async (_, { username }, context) => {
       const user = await requireAccount(context);
       let next;
@@ -687,6 +699,25 @@ export const resolvers = {
     //no redirect; a new name parks the old one in previousUsernames so
     ///u/<old> still finds this account and nobody else can claim it for a
     //while. The unique index is the final word on collisions.
+    //Admins only. An empty message removes it.
+    setDailyMessage: async (_, { text }, context) => {
+      const user = await requireAccount(context);
+      if(!isAdmin(user)){
+        throw new GraphQLError('Only an admin can change the daily message.', {
+          extensions: { code: "FORBIDDEN" }
+        });
+      }
+      const message = helpers.validateDailyMessage(text);
+      const site = await siteCollection();
+      if(!message){
+        await site.deleteOne({ _id: DAILY_MESSAGE_ID });
+        return null;
+      }
+      const doc = { text: message, updatedAt: new Date().toISOString(), updatedBy: user._id };
+      await site.updateOne({ _id: DAILY_MESSAGE_ID }, { $set: doc }, { upsert: true });
+      return serializeDailyMessage(doc);
+    },
+
     updateUsername: async (_, { username }, context) => {
       const user = await requireAccount(context);
       const next = validateUsername(username);

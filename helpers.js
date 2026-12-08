@@ -13,6 +13,7 @@ export const RECIPE_LAYOUTS = ['CLASSIC', 'EDITORIAL', 'GALLERY'];
 export const RECIPE_ACCENTS = ['PLUM', 'VIOLET', 'BERRY', 'TEAL'];
 export const DEFAULT_LAYOUT = 'CLASSIC';
 export const DEFAULT_ACCENT = 'PLUM';
+export const DAILY_MESSAGE_MAX = 500;
 const STORY_MAX = 20000;
 const GALLERY_MAX = 8;
 
@@ -63,6 +64,18 @@ const exportedHelpers = {
 
   //Comments are plain text, trimmed. The limit keeps a thread readable and
   //the document small; the schema only guarantees a String.
+  //The site's daily message. Trimmed; empty is allowed and means "no
+  //message". Only admins write it, so it is not run through the profanity
+  //filter.
+  validateDailyMessage (text) {
+    if (typeof text !== 'string') throw badInput('The message must be text.');
+    const trimmed = text.trim();
+    if (trimmed.length > DAILY_MESSAGE_MAX) {
+      throw badInput(`The message must be ${DAILY_MESSAGE_MAX} characters or fewer.`);
+    }
+    return trimmed;
+  },
+
   validateCommentBody (body) {
     const trimmed = requireNonEmptyString(body, 'Comment');
     if (trimmed.length > 1000) throw badInput('Comments must be 1000 characters or fewer.');

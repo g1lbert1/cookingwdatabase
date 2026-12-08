@@ -41,6 +41,15 @@ export const typeDefs = `#graphql
     # Live feedback for the rename form: is this name valid and free? Signed-in
     # users only. The same rules run again inside updateUsername.
     checkUsername(username: String!): UsernameCheck!
+    # The site's daily message for anyone to read, or null when none is set.
+    dailyMessage: DailyMessage
+  }
+
+  # One message for the whole site, written by an admin.
+  type DailyMessage {
+    text: String!
+    # ISO timestamp of the last change.
+    updatedAt: String!
   }
 
   type Recipe {
@@ -188,5 +197,8 @@ export const typeDefs = `#graphql
     # Renames the caller. Same rules as checkUsername; the old name redirects
     # to the new one for a while and cannot be taken by anyone else meanwhile.
     updateUsername(username: String!): User!
+    # Admins only. text is trimmed and may be up to 500 characters; an empty
+    # text removes the message (and returns null).
+    setDailyMessage(text: String!): DailyMessage
   }
 `;
